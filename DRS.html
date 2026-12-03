@@ -1,0 +1,1286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Sling Ring — Cat's Cradle [OVERDRIVE]</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+  html, body {
+    margin: 0; padding: 0; overflow: hidden;
+    background: #05070f;
+    font-family: 'Courier New', monospace;
+    cursor: none;
+  }
+  #status {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+    color: #ffb347; letter-spacing: 3px; font-size: 13px;
+    text-shadow: 0 0 8px #ff8c00, 0 0 16px #ff8c00;
+    z-index: 20; text-transform: uppercase; opacity: 0.85;
+    pointer-events: none; transition: opacity 0.6s ease;
+  }
+  #eventBanner {
+    position: fixed; top: 46px; left: 50%; transform: translateX(-50%);
+    color: #fff3d6; letter-spacing: 5px; font-size: 17px; font-weight: bold;
+    text-shadow: 0 0 14px #ffb347, 0 0 40px #ff6a00, 0 0 70px #ff2a00;
+    z-index: 20; text-transform: uppercase; opacity: 0;
+    pointer-events: none; transition: opacity 0.35s ease;
+  }
+  #startOverlay {
+    position: fixed; inset: 0; background: radial-gradient(circle at 50% 50%, #1a1408 0%, #05070f 70%);
+    z-index: 50; display: flex; align-items: center; justify-content: center;
+    flex-direction: column; color: #ffcf7d; text-align: center;
+  }
+  #startOverlay h1 {
+    font-weight: 300; letter-spacing: 6px; font-size: 22px;
+    text-shadow: 0 0 10px #ff8c00, 0 0 30px #ff6a00; margin-bottom: 24px;
+  }
+  #startBtn {
+    background: transparent; color: #ffcf7d; border: 1px solid #ff8c00;
+    padding: 12px 30px; letter-spacing: 3px; font-size: 13px; cursor: pointer;
+    text-transform: uppercase; box-shadow: 0 0 12px rgba(255,140,0,0.5);
+    transition: all 0.3s ease;
+  }
+  #startBtn:hover { background: rgba(255,140,0,0.15); box-shadow: 0 0 24px rgba(255,140,0,0.9); }
+  #hint { margin-top: 14px; font-size: 11px; opacity: 0.5; letter-spacing: 2px; }
+  #legend {
+    position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+    color: rgba(255,207,125,0.55); font-size: 10px; letter-spacing: 2px;
+    z-index: 20; text-transform: uppercase; pointer-events: none;
+  }
+  video { display: none; }
+</style>
+</head>
+<body>
+
+<div id="startOverlay">
+  <h1>&#9737; SLING RING PROTOCOL — OVERDRIVE &#9737;</h1>
+  <button id="startBtn">Open the Portal</button>
+  <div id="hint">Requires camera access · Show both hands to the lens</div>
+</div>
+
+<div id="status"></div>
+<div id="eventBanner"></div>
+<div id="legend">clench fists to charge · bring fists together to clash · press fingertips together to bind · circle 2 fingers twice to open a portal · fold middle+ring finger to shoot webs</div>
+<video id="inputVideo" playsinline></video>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+/* ---------------------------------------------------------------
+   SLING RING CAT'S CRADLE — OVERDRIVE EDITION
+   p5.js canvas + MediaPipe Hands, golden fire "Doctor Strange" theme
+   Maxed-out layered VFX: web mesh strings, energy pulses, comet trails,
+   multi-ring fist orbs w/ lightning, chained shockwaves, chromatic
+   flash, screen shake, flow-field embers, binding mandala storm.
+--------------------------------------------------------------- */
+
+const FINGERTIPS = [4, 8, 12, 16, 20];
+const CURL_TIPS  = [8, 12, 16, 20];
+const CURL_MCPS  = [5, 9, 13, 17];
+const HAND_CONNECTIONS = [
+  [0,1],[1,2],[2,3],[3,4],
+  [0,5],[5,6],[6,7],[7,8],
+  [5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],
+  [13,17],[17,18],[18,19],[19,20],
+  [0,17]
+];
+
+let videoEl, camera, handsModel;
+let latestHands = [];
+let smoothedHands = [];
+let particles = [];
+let sparkles = [];
+let shockwaves = [];
+let comets = [];
+let trails = {};
+let W = 0, H = 0;
+let ready = false;
+let statusEl, bannerEl;
+let shakeFrames = 0, shakeMag = 0;
+let flashAlpha = 0;
+let flashColorMix = 0; // 0..1 drives chromatic split intensity
+let globalEnergy = 0;  // rises with activity, drives ambient bloom
+
+let clashCooldown = 0;
+let bindCooldown = 0;
+let bindActive = false;
+let bindPulse = 0;
+
+let portal = null;              // active portal object, or null
+let gestureTrack = [null, null]; // per hand-slot circular-gesture tracker
+
+let webShots = [];              // in-flight web-shot projectiles
+let webSplats = [];             // settled spider-web splats
+
+// Global density multiplier for all particle/spark/ember VFX.
+// Lower this to thin out the visual noise across every effect at once.
+const DENSITY = 0.45;
+
+const MAX_PARTICLES = Math.floor(1400 * DENSITY);
+const MAX_SPARKLES = Math.floor(500 * DENSITY);
+const MAX_COMETS = Math.floor(60 * DENSITY);
+const MAX_WEBSHOTS = 20;
+const MAX_WEBSPLATS = 10;
+
+const SPECTRUM = [
+  [255, 250, 235],
+  [255, 221, 140],
+  [255, 170, 40],
+  [255, 100, 10],
+  [220, 40, 20],
+  [140, 20, 90],
+  [90, 30, 160]
+];
+
+function spectrumColor(t, alpha) {
+  t = constrain(t, 0, 1);
+  const segs = SPECTRUM.length - 1;
+  const scaled = t * segs;
+  const i = Math.min(Math.floor(scaled), segs - 1);
+  const f = scaled - i;
+  const a = SPECTRUM[i], b = SPECTRUM[i+1];
+  const r = lerp(a[0], b[0], f);
+  const g = lerp(a[1], b[1], f);
+  const bch = lerp(a[2], b[2], f);
+  return `rgba(${r|0},${g|0},${bch|0},${alpha})`;
+}
+
+function setup() {
+  const cnv = createCanvas(windowWidth, windowHeight);
+  cnv.parent(document.body);
+  cnv.style('position', 'fixed');
+  cnv.style('top', '0');
+  cnv.style('left', '0');
+  cnv.style('z-index', '5');
+  W = windowWidth; H = windowHeight;
+  statusEl = document.getElementById('status');
+  bannerEl = document.getElementById('eventBanner');
+  frameRate(60);
+  noStroke();
+}
+
+function windowResized() {
+  resizeCanvas(windowWidth, windowHeight);
+  W = windowWidth; H = windowHeight;
+}
+
+function setStatus(msg) { if (statusEl) statusEl.textContent = msg; }
+
+function flashBanner(msg, ms) {
+  bannerEl.textContent = msg;
+  bannerEl.style.opacity = '1';
+  clearTimeout(flashBanner._t);
+  flashBanner._t = setTimeout(() => { bannerEl.style.opacity = '0'; }, ms || 1200);
+}
+
+async function initHandTracking() {
+  videoEl = document.getElementById('inputVideo');
+  handsModel = new Hands({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+  });
+  handsModel.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.6,
+    minTrackingConfidence: 0.6
+  });
+  handsModel.onResults(onHandsResults);
+  camera = new Camera(videoEl, {
+    onFrame: async () => { await handsModel.send({ image: videoEl }); },
+    width: 960, height: 720
+  });
+  await camera.start();
+  ready = true;
+  setStatus('THE PORTAL IS OPEN — RAISE YOUR HANDS');
+  setTimeout(() => setStatus(''), 4000);
+}
+
+function onHandsResults(results) {
+  const hands = [];
+  if (results.multiHandLandmarks) {
+    for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+      hands.push({
+        landmarks: results.multiHandLandmarks[i],
+        handedness: results.multiHandedness && results.multiHandedness[i]
+          ? results.multiHandedness[i].label : ('H' + i)
+      });
+    }
+  }
+  latestHands = hands;
+}
+
+function toScreen(lm) { return { x: (1 - lm.x) * W, y: lm.y * H, z: lm.z }; }
+
+function easeHands() {
+  if (smoothedHands.length !== latestHands.length) {
+    smoothedHands = latestHands.map(h => ({
+      landmarks: h.landmarks.map(lm => ({ ...lm })),
+      handedness: h.handedness,
+      isFist: false,
+      fistFrames: 0
+    }));
+    return;
+  }
+  for (let i = 0; i < latestHands.length; i++) {
+    const src = latestHands[i].landmarks;
+    const dst = smoothedHands[i].landmarks;
+    for (let j = 0; j < src.length; j++) {
+      dst[j].x = lerp(dst[j].x, src[j].x, 0.5);
+      dst[j].y = lerp(dst[j].y, src[j].y, 0.5);
+      dst[j].z = lerp(dst[j].z, src[j].z, 0.5);
+    }
+    smoothedHands[i].handedness = latestHands[i].handedness;
+  }
+}
+
+function computeHandScale(hand) {
+  const wrist = toScreen(hand.landmarks[0]);
+  const mid = toScreen(hand.landmarks[9]);
+  return dist(wrist.x, wrist.y, mid.x, mid.y) || 1;
+}
+
+function updateFistState(hand) {
+  const wrist = toScreen(hand.landmarks[0]);
+  const scale = computeHandScale(hand);
+  let curled = 0;
+  for (let k = 0; k < CURL_TIPS.length; k++) {
+    const tip = toScreen(hand.landmarks[CURL_TIPS[k]]);
+    const mcp = toScreen(hand.landmarks[CURL_MCPS[k]]);
+    const tipD = dist(tip.x, tip.y, wrist.x, wrist.y);
+    const mcpD = dist(mcp.x, mcp.y, wrist.x, wrist.y);
+    if (tipD < mcpD * 1.15) curled++;
+  }
+  const wasFist = hand.isFist;
+  hand.isFist = curled >= 3;
+  hand.fistFrames = hand.isFist ? (hand.fistFrames || 0) + 1 : 0;
+  hand.scale = scale;
+  hand.justOpened = wasFist && !hand.isFist;
+}
+
+// ---------- Main loop ----------
+
+function draw() {
+  const ctx = drawingContext;
+
+  ctx.save();
+  if (shakeFrames > 0) {
+    const ox = random(-shakeMag, shakeMag);
+    const oy = random(-shakeMag, shakeMag);
+    ctx.translate(ox, oy);
+    shakeFrames--;
+    shakeMag *= 0.9;
+  }
+
+  // motion-blur style trail: translucent fill instead of full clear -> ghost trails
+  ctx.fillStyle = 'rgba(5,7,16,0.28)';
+  ctx.fillRect(-40, -40, W+80, H+80);
+
+  const vg = ctx.createRadialGradient(W/2, H/2, H*0.15, W/2, H/2, H*0.8);
+  vg.addColorStop(0, `rgba(20,12,8,${0.02 + globalEnergy*0.05})`);
+  vg.addColorStop(1, 'rgba(0,0,5,0.55)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(-40, -40, W+80, H+80);
+
+  if (!ready) { drawScanlines(ctx); ctx.restore(); return; }
+
+  easeHands();
+  for (const hand of smoothedHands) updateFistState(hand);
+
+  // global energy: rises with fist charge / clash cooldown, decays otherwise
+  let targetEnergy = 0;
+  for (const h of smoothedHands) targetEnergy += constrain((h.fistFrames||0)/60, 0, 1) * 0.5;
+  if (clashCooldown > 40) targetEnergy += 1;
+  if (bindActive) targetEnergy += 0.5;
+  globalEnergy = lerp(globalEnergy, targetEnergy, 0.08);
+
+  drawAmbientEmbers(ctx);
+  drawFlowFieldWisps(ctx);
+
+  for (let i = 0; i < smoothedHands.length; i++) {
+    const hand = smoothedHands[i];
+    drawSkeleton(ctx, hand);
+    drawFingertipTrails(ctx, hand, i);
+    if (hand.isFist) drawFistOrb(ctx, hand);
+    else drawPalmGlyph(ctx, hand);
+    drawJoints(ctx, hand);
+    if (hand.justOpened) releaseFistBurst(hand);
+    updateCircleGesture(hand, i);
+    updateWebPose(hand);
+    if (hand.justWebbed) shootWeb(hand);
+  }
+  // reset trackers for hand slots that vanished this frame
+  for (let i = smoothedHands.length; i < gestureTrack.length; i++) gestureTrack[i] = null;
+
+  if (smoothedHands.length >= 2) {
+    drawWebMesh(ctx, smoothedHands[0], smoothedHands[1]);
+    drawFireStrings(ctx, smoothedHands[0], smoothedHands[1]);
+    maybeSpawnComet(smoothedHands[0], smoothedHands[1]);
+    checkFistClash(smoothedHands[0], smoothedHands[1]);
+    checkHandBinding(smoothedHands[0], smoothedHands[1]);
+  } else {
+    bindActive = false;
+  }
+
+  updateComets(ctx);
+  updateWebShots(ctx);
+  updateWebSplats(ctx);
+  updateShockwaves(ctx);
+  updatePortal(ctx);
+  updateAndDrawParticles(ctx);
+  drawScanlines(ctx);
+  drawChromaticFlash(ctx);
+
+  ctx.restore();
+
+  if (clashCooldown > 0) clashCooldown--;
+  if (bindCooldown > 0) bindCooldown--;
+}
+
+// ---------- Skeleton / joints / trails ----------
+
+function drawSkeleton(ctx, hand) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.shadowBlur = 16;
+  const glow = hand.isFist ? 'rgba(255,90,40,0.95)' : 'rgba(255,140,0,0.9)';
+  ctx.shadowColor = glow;
+  ctx.strokeStyle = hand.isFist ? 'rgba(255,120,60,0.7)' : 'rgba(255,170,60,0.6)';
+  ctx.lineWidth = 1.8;
+  for (const [a, b] of HAND_CONNECTIONS) {
+    const pa = toScreen(hand.landmarks[a]);
+    const pb = toScreen(hand.landmarks[b]);
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawJoints(ctx, hand) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = 0; i < hand.landmarks.length; i++) {
+    const p = toScreen(hand.landmarks[i]);
+    const isTip = FINGERTIPS.includes(i);
+    const r = isTip ? 7 : 3.4;
+    ctx.shadowBlur = isTip ? 28 : 12;
+    ctx.shadowColor = isTip ? 'rgba(255,220,140,1)' : 'rgba(255,140,0,0.85)';
+    ctx.fillStyle = isTip ? 'rgba(255,235,190,0.98)' : 'rgba(255,160,60,0.9)';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, TWO_PI);
+    ctx.fill();
+    if (isTip && random() < 0.28 * DENSITY) spawnSparkle(p.x, p.y);
+    if (isTip && random() < 0.1 * DENSITY) spawnEmber(p.x, p.y, random(0.4,0.9));
+  }
+  ctx.restore();
+}
+
+function drawFingertipTrails(ctx, hand, handIdx) {
+  if (!trails[handIdx]) trails[handIdx] = {};
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (const idx of FINGERTIPS) {
+    const p = toScreen(hand.landmarks[idx]);
+    if (!trails[handIdx][idx]) trails[handIdx][idx] = [];
+    const arr = trails[handIdx][idx];
+    arr.push({ x: p.x, y: p.y });
+    if (arr.length > 24) arr.shift();
+    for (let k = 1; k < arr.length; k++) {
+      const alpha = (k / arr.length) * 0.5;
+      ctx.shadowBlur = 8;
+      ctx.shadowColor = `rgba(255,170,60,${alpha})`;
+      ctx.strokeStyle = `rgba(255,180,90,${alpha})`;
+      ctx.lineWidth = 3 * (k / arr.length);
+      ctx.beginPath();
+      ctx.moveTo(arr[k-1].x, arr[k-1].y);
+      ctx.lineTo(arr[k].x, arr[k].y);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawPalmGlyph(ctx, hand) {
+  const wrist = toScreen(hand.landmarks[0]);
+  const mid = toScreen(hand.landmarks[9]);
+  const dx = mid.x - wrist.x, dy = mid.y - wrist.y;
+  const distv = Math.sqrt(dx*dx + dy*dy) || 1;
+  const cx = wrist.x + dx * 1.1;
+  const cy = wrist.y + dy * 1.1;
+  const t = millis() * 0.001;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.shadowBlur = 20;
+  ctx.shadowColor = 'rgba(255,150,30,0.9)';
+  ctx.lineWidth = 1;
+
+  const rings = 3;
+  for (let r = 0; r < rings; r++) {
+    ctx.save();
+    ctx.rotate(t * (r % 2 === 0 ? 0.6 : -0.45) + r);
+    const radius = distv * (0.5 + r * 0.24);
+    ctx.strokeStyle = `rgba(255,180,80,${0.55 - r*0.12})`;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, TWO_PI);
+    ctx.stroke();
+    const spikes = 8 + r * 4;
+    for (let s = 0; s < spikes; s++) {
+      const a = (TWO_PI / spikes) * s;
+      const x1 = Math.cos(a) * radius;
+      const y1 = Math.sin(a) * radius;
+      const x2 = Math.cos(a) * (radius + 7);
+      const y2 = Math.sin(a) * (radius + 7);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+// ---------- Fist orb (max complexity) ----------
+
+function drawFistOrb(ctx, hand) {
+  const wrist = toScreen(hand.landmarks[0]);
+  const mid = toScreen(hand.landmarks[9]);
+  const cx = lerp(wrist.x, mid.x, 0.7);
+  const cy = lerp(wrist.y, mid.y, 0.7);
+  const charge = constrain((hand.fistFrames || 0) / 50, 0, 1);
+  const t = millis() * 0.001;
+  const baseR = hand.scale * (0.4 + charge * 0.35);
+  const heat = charge;
+
+  ctx.save();
+  ctx.shadowBlur = 30 + charge * 40;
+  ctx.shadowColor = spectrumColor(heat, 1);
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, baseR);
+  grad.addColorStop(0, spectrumColor(Math.min(heat + 0.35, 1), 0.98));
+  grad.addColorStop(0.5, spectrumColor(heat * 0.7, 0.6));
+  grad.addColorStop(1, spectrumColor(heat * 0.3, 0));
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, baseR, 0, TWO_PI);
+  ctx.fill();
+
+  // layered rotating rings
+  const ringCount = 2 + Math.floor(charge * 2);
+  for (let r = 0; r < ringCount; r++) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(t * (r % 2 === 0 ? 1.4 : -1.1) + r * 1.3);
+    ctx.strokeStyle = spectrumColor(heat, 0.5 - r * 0.08);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, baseR * (1.15 + r * 0.25), baseR * (0.4 + r * 0.08), 0, 0, TWO_PI);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // jagged lightning bolts, multi-segment
+  if (charge > 0.25) {
+    const boltCount = 2 + Math.floor(charge * 4);
+    ctx.strokeStyle = spectrumColor(1, 0.85 * charge);
+    ctx.lineWidth = 1.2;
+    for (let b = 0; b < boltCount; b++) {
+      const a0 = random(TWO_PI);
+      let x = cx + Math.cos(a0) * baseR * 0.9;
+      let y = cy + Math.sin(a0) * baseR * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      const segs = 3 + Math.floor(random(3));
+      for (let s = 0; s < segs; s++) {
+        x += random(-14, 14);
+        y += random(-14, 14);
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // orbiting embers + sparkles, more as charge builds
+  const orbitCount = Math.floor(charge * 6 * DENSITY);
+  for (let o = 0; o < orbitCount; o++) {
+    if (random() < 0.5) {
+      const a = random(TWO_PI);
+      spawnEmber(cx + Math.cos(a) * baseR * random(0.9,1.3), cy + Math.sin(a) * baseR * random(0.9,1.3), heat);
+    }
+  }
+  if (charge > 0.5 && random() < 0.4 * DENSITY) spawnSparkle(cx + random(-baseR,baseR), cy + random(-baseR,baseR));
+
+  ctx.restore();
+}
+
+function releaseFistBurst(hand) {
+  const wrist = toScreen(hand.landmarks[0]);
+  const mid = toScreen(hand.landmarks[9]);
+  const cx = lerp(wrist.x, mid.x, 0.7);
+  const cy = lerp(wrist.y, mid.y, 0.7);
+  const power = constrain((hand.fistFrames || 10) / 50, 0.3, 1);
+  const n = Math.floor((24 + power * 50) * DENSITY);
+  for (let i = 0; i < n; i++) {
+    const a = random(TWO_PI);
+    const speed = random(2, 5 + power * 6);
+    particles.push({
+      x: cx, y: cy,
+      vx: Math.cos(a) * speed, vy: Math.sin(a) * speed,
+      life: 255, size: random(2, 5), heat: random(0.6, 1)
+    });
+  }
+  shockwaves.push({ x: cx, y: cy, r: 4, maxR: 100 + power * 160, alpha: 0.9, heat: power });
+  shockwaves.push({ x: cx, y: cy, r: 4, maxR: 60 + power * 100, alpha: 0.7, heat: power*0.5, delay: 6 });
+  flashAlpha = Math.max(flashAlpha, 0.25 * power);
+  shakeFrames = Math.max(shakeFrames, Math.floor(6 * power));
+  shakeMag = Math.max(shakeMag, 5 * power);
+}
+
+// ---------- Web mesh (background complexity) + main fire strings ----------
+
+function drawWebMesh(ctx, handA, handB) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 0.6;
+  for (const ia of FINGERTIPS) {
+    for (const ib of FINGERTIPS) {
+      if (ia === ib) continue;
+      const pa = toScreen(handA.landmarks[ia]);
+      const pb = toScreen(handB.landmarks[ib]);
+      const d = dist(pa.x, pa.y, pb.x, pb.y);
+      const maxD = Math.max(W, H);
+      const tension = constrain(d / (maxD * 0.55), 0, 1);
+      ctx.shadowBlur = 4;
+      ctx.shadowColor = spectrumColor(1 - tension, 0.15);
+      ctx.strokeStyle = spectrumColor(1 - tension, 0.08);
+      ctx.beginPath();
+      ctx.moveTo(pa.x, pa.y);
+      ctx.lineTo(pb.x, pb.y);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawFireStrings(ctx, handA, handB) {
+  for (const idx of FINGERTIPS) {
+    const pa = toScreen(handA.landmarks[idx]);
+    const pb = toScreen(handB.landmarks[idx]);
+    const d = dist(pa.x, pa.y, pb.x, pb.y);
+    const maxD = Math.max(W, H);
+    const tension = constrain(d / (maxD * 0.55), 0, 1);
+
+    const baseWidth = lerp(11, 1.5, tension) * (1 + globalEnergy * 0.4);
+    const heat = 1 - tension;
+
+    const midx = (pa.x + pb.x) / 2;
+    const midy = (pa.y + pb.y) / 2 + Math.sin(millis() * 0.002 + idx) * 12 * tension;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+
+    // triple-layer glow: wide soft aura, mid glow, hot core
+    ctx.shadowBlur = 40;
+    ctx.shadowColor = spectrumColor(heat, 0.9);
+    ctx.strokeStyle = spectrumColor(heat, 0.25);
+    ctx.lineWidth = baseWidth * 3;
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.quadraticCurveTo(midx, midy, pb.x, pb.y);
+    ctx.stroke();
+
+    ctx.shadowBlur = 22;
+    ctx.strokeStyle = spectrumColor(heat, 0.5);
+    ctx.lineWidth = baseWidth * 1.3;
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.quadraticCurveTo(midx, midy, pb.x, pb.y);
+    ctx.stroke();
+
+    ctx.shadowBlur = 10;
+    ctx.strokeStyle = spectrumColor(Math.min(heat + 0.3, 1), 0.98);
+    ctx.lineWidth = baseWidth * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.quadraticCurveTo(midx, midy, pb.x, pb.y);
+    ctx.stroke();
+    ctx.restore();
+
+    if (random() < 0.75 * DENSITY) {
+      const tt = random();
+      const ex = lerp(lerp(pa.x, midx, tt), lerp(midx, pb.x, tt), tt);
+      const ey = lerp(lerp(pa.y, midy, tt), lerp(midy, pb.y, tt), tt);
+      spawnEmber(ex, ey, heat);
+    }
+    if (random() < 0.15 * DENSITY) spawnSparkle(midx, midy);
+
+    if (d < 26 && random() < 0.7 * DENSITY) spawnExplosion((pa.x+pb.x)/2, (pa.y+pb.y)/2);
+  }
+}
+
+// traveling energy pulses along a random string
+function maybeSpawnComet(handA, handB) {
+  if (comets.length >= MAX_COMETS) return;
+  if (random() < (0.06 + globalEnergy * 0.08) * DENSITY) {
+    const idx = FINGERTIPS[Math.floor(random(FINGERTIPS.length))];
+    const pa = toScreen(handA.landmarks[idx]);
+    const pb = toScreen(handB.landmarks[idx]);
+    const forward = random() < 0.5;
+    comets.push({ from: forward ? pa : pb, to: forward ? pb : pa, t: 0, heat: random(0.4,1) });
+  }
+}
+
+function updateComets(ctx) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = comets.length - 1; i >= 0; i--) {
+    const c = comets[i];
+    c.t += 0.035;
+    if (c.t >= 1) { spawnExplosion(c.to.x, c.to.y); comets.splice(i,1); continue; }
+    const x = lerp(c.from.x, c.to.x, c.t);
+    const y = lerp(c.from.y, c.to.y, c.t);
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = spectrumColor(c.heat, 1);
+    ctx.fillStyle = spectrumColor(Math.min(c.heat+0.3,1), 1);
+    ctx.beginPath();
+    ctx.arc(x, y, 5, 0, TWO_PI);
+    ctx.fill();
+    if (random() < 0.7 * DENSITY) spawnSparkle(x, y);
+  }
+  ctx.restore();
+}
+
+// ---------- Gesture-triggered events ----------
+
+function checkFistClash(handA, handB) {
+  if (!handA.isFist || !handB.isFist) return;
+  if (clashCooldown > 0) return;
+  const pa = toScreen(handA.landmarks[9]);
+  const pb = toScreen(handB.landmarks[9]);
+  const d = dist(pa.x, pa.y, pb.x, pb.y);
+  const threshold = (handA.scale + handB.scale) * 0.9;
+  if (d < threshold) {
+    const cx = (pa.x + pb.x) / 2, cy = (pa.y + pb.y) / 2;
+    const clashParticles = Math.max(20, Math.floor(140 * DENSITY));
+    for (let i = 0; i < clashParticles; i++) {
+      const a = random(TWO_PI);
+      const speed = random(3, 12);
+      particles.push({
+        x: cx, y: cy,
+        vx: Math.cos(a) * speed, vy: Math.sin(a) * speed,
+        life: 255, size: random(2, 6), heat: random(0.7, 1)
+      });
+    }
+    const clashSparkles = Math.max(6, Math.floor(30 * DENSITY));
+    for (let s = 0; s < clashSparkles; s++) spawnSparkle(cx + random(-40,40), cy + random(-40,40));
+    shockwaves.push({ x: cx, y: cy, r: 6, maxR: 340, alpha: 1, heat: 1 });
+    shockwaves.push({ x: cx, y: cy, r: 6, maxR: 240, alpha: 0.85, heat: 0.6, delay: 4 });
+    shockwaves.push({ x: cx, y: cy, r: 6, maxR: 140, alpha: 0.7, heat: 0.3, delay: 10 });
+    flashAlpha = 0.85;
+    flashColorMix = 1;
+    shakeFrames = 26;
+    shakeMag = 22;
+    flashBanner('POWER CLASH', 1100);
+    clashCooldown = 60;
+  }
+}
+
+function checkHandBinding(handA, handB) {
+  if (handA.isFist || handB.isFist) { bindActive = false; return; }
+  let touching = 0;
+  let cx = 0, cy = 0;
+  for (const idx of FINGERTIPS) {
+    const pa = toScreen(handA.landmarks[idx]);
+    const pb = toScreen(handB.landmarks[idx]);
+    const d = dist(pa.x, pa.y, pb.x, pb.y);
+    if (d < 30) { touching++; cx += (pa.x+pb.x)/2; cy += (pa.y+pb.y)/2; }
+  }
+  if (touching >= 3) {
+    cx /= touching; cy /= touching;
+    if (!bindActive && bindCooldown <= 0) {
+      flashBanner('HANDS BOUND', 1200);
+      bindCooldown = 90;
+    }
+    bindActive = true;
+    bindPulse += 0.06;
+    drawBindingMandala(drawingContext, cx, cy);
+    if (random() < 0.8 * DENSITY) {
+      const a = random(TWO_PI);
+      spawnSparkle(cx + Math.cos(a) * 40, cy + Math.sin(a) * 40);
+    }
+    if (random() < 0.3 * DENSITY) spawnEmber(cx, cy, 0.9);
+  } else {
+    bindActive = false;
+  }
+}
+
+// ---------- Two-finger circle gesture -> portal ----------
+
+function updateCircleGesture(hand, slot) {
+  if (!gestureTrack[slot]) {
+    gestureTrack[slot] = { rotation: 0, lastAngle: null, buffer: [], idleFrames: 0 };
+  }
+  const track = gestureTrack[slot];
+
+  const wrist   = toScreen(hand.landmarks[0]);
+  const idxTip  = toScreen(hand.landmarks[8]),  idxMcp  = toScreen(hand.landmarks[5]);
+  const midTip  = toScreen(hand.landmarks[12]), midMcp  = toScreen(hand.landmarks[9]);
+  const ringTip = toScreen(hand.landmarks[16]), ringMcp = toScreen(hand.landmarks[13]);
+  const pnkTip  = toScreen(hand.landmarks[20]), pnkMcp  = toScreen(hand.landmarks[17]);
+
+  const ext = (tip, mcp) => dist(tip.x,tip.y,wrist.x,wrist.y) > dist(mcp.x,mcp.y,wrist.x,wrist.y) * 1.05;
+  const curl = (tip, mcp) => dist(tip.x,tip.y,wrist.x,wrist.y) < dist(mcp.x,mcp.y,wrist.x,wrist.y) * 1.05;
+
+  const pose = ext(idxTip, idxMcp) && ext(midTip, midMcp) && curl(ringTip, ringMcp) && curl(pnkTip, pnkMcp);
+
+  if (!pose) {
+    track.rotation = 0; track.lastAngle = null; track.buffer = []; track.idleFrames = 0;
+    return;
+  }
+
+  const wand = { x: (idxTip.x + midTip.x) / 2, y: (idxTip.y + midTip.y) / 2 };
+  track.buffer.push(wand);
+  if (track.buffer.length > 30) track.buffer.shift();
+  if (track.buffer.length < 6) return;
+
+  let cx = 0, cy = 0;
+  for (const p of track.buffer) { cx += p.x; cy += p.y; }
+  cx /= track.buffer.length; cy /= track.buffer.length;
+
+  const radius = dist(wand.x, wand.y, cx, cy);
+  const minRadius = hand.scale * 0.35;
+  if (radius < minRadius) {
+    track.idleFrames++;
+    if (track.idleFrames > 90) { track.rotation = 0; track.lastAngle = null; track.buffer = []; }
+    return;
+  }
+  track.idleFrames = 0;
+
+  const angle = Math.atan2(wand.y - cy, wand.x - cx);
+  if (track.lastAngle !== null) {
+    let delta = angle - track.lastAngle;
+    while (delta > Math.PI) delta -= TWO_PI;
+    while (delta < -Math.PI) delta += TWO_PI;
+    track.rotation += delta;
+  }
+  track.lastAngle = angle;
+
+  // draw a faint golden trace of the circling wand while charging the gesture
+  drawingContext.save();
+  drawingContext.shadowBlur = 10;
+  drawingContext.shadowColor = 'rgba(255,200,120,0.8)';
+  drawingContext.fillStyle = `rgba(255,210,140,${0.3 + Math.min(Math.abs(track.rotation) / (4*Math.PI), 1) * 0.6})`;
+  drawingContext.beginPath();
+  drawingContext.arc(wand.x, wand.y, 5, 0, TWO_PI);
+  drawingContext.fill();
+  drawingContext.restore();
+
+  if (Math.abs(track.rotation) >= 4 * Math.PI) {
+    togglePortal(cx, cy);
+    track.rotation = 0; track.lastAngle = null; track.buffer = [];
+  }
+}
+
+function togglePortal(x, y) {
+  if (portal && portal.active && !portal.closing) {
+    portal.closing = true;
+    flashBanner('PORTAL CLOSING', 1000);
+  } else if (!portal || portal.closing) {
+    createPortal(x, y);
+    flashBanner('PORTAL OPENED', 1300);
+    shakeFrames = Math.max(shakeFrames, 10);
+    shakeMag = Math.max(shakeMag, 8);
+    flashAlpha = Math.max(flashAlpha, 0.3);
+  }
+}
+
+// ---------- Fold middle+ring finger -> shoot spider web ----------
+
+function updateWebPose(hand) {
+  const wrist   = toScreen(hand.landmarks[0]);
+  const idxTip  = toScreen(hand.landmarks[8]),  idxMcp  = toScreen(hand.landmarks[5]);
+  const midTip  = toScreen(hand.landmarks[12]), midMcp  = toScreen(hand.landmarks[9]);
+  const ringTip = toScreen(hand.landmarks[16]), ringMcp = toScreen(hand.landmarks[13]);
+  const pnkTip  = toScreen(hand.landmarks[20]), pnkMcp  = toScreen(hand.landmarks[17]);
+
+  const ext  = (tip, mcp) => dist(tip.x,tip.y,wrist.x,wrist.y) > dist(mcp.x,mcp.y,wrist.x,wrist.y) * 1.05;
+  const curl = (tip, mcp) => dist(tip.x,tip.y,wrist.x,wrist.y) < dist(mcp.x,mcp.y,wrist.x,wrist.y) * 1.05;
+
+  // classic web-shooter pose: middle + ring folded down, index + pinky extended
+  const pose = curl(midTip, midMcp) && curl(ringTip, ringMcp) && ext(idxTip, idxMcp) && ext(pnkTip, pnkMcp);
+
+  if (hand.webCooldown === undefined) hand.webCooldown = 0;
+  if (hand.webCooldown > 0) hand.webCooldown--;
+
+  hand.justWebbed = pose && hand.webCooldown <= 0;
+  if (hand.justWebbed) hand.webCooldown = 16; // allows rapid-fire while pose is held
+  hand.isWebPose = pose;
+}
+
+function shootWeb(hand) {
+  const wrist  = toScreen(hand.landmarks[0]);
+  const idxTip = toScreen(hand.landmarks[8]);
+  const pnkTip = toScreen(hand.landmarks[20]);
+  const midMcp = toScreen(hand.landmarks[9]);
+
+  const originX = (idxTip.x + pnkTip.x) / 2;
+  const originY = (idxTip.y + pnkTip.y) / 2;
+
+  let dx = midMcp.x - wrist.x, dy = midMcp.y - wrist.y;
+  const len = Math.sqrt(dx*dx + dy*dy) || 1;
+  dx /= len; dy /= len;
+
+  const travel = Math.max(W, H) * 0.95;
+  const targetX = constrain(originX + dx * travel, -60, W + 60);
+  const targetY = constrain(originY + dy * travel, -60, H + 60);
+
+  if (webShots.length >= MAX_WEBSHOTS) webShots.shift();
+  const segCount = 6;
+  const jitter = [];
+  for (let s = 1; s < segCount; s++) jitter.push({ ox: random(-9,9), oy: random(-9,9) });
+
+  webShots.push({ from: { x: originX, y: originY }, to: { x: targetX, y: targetY }, t: 0, jitter, segCount });
+
+  shakeFrames = Math.max(shakeFrames, 3);
+  shakeMag = Math.max(shakeMag, 2);
+  if (random() < 0.35) flashBanner('WEB-SHOT', 500);
+}
+
+function updateWebShots(ctx) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = webShots.length - 1; i >= 0; i--) {
+    const w = webShots[i];
+    w.t += 0.09;
+    if (w.t >= 1) {
+      spawnWebSplat(w.to.x, w.to.y);
+      webShots.splice(i, 1);
+      continue;
+    }
+    const visSegs = Math.max(1, Math.floor(w.segCount * w.t));
+    ctx.shadowBlur = 10;
+    ctx.shadowColor = 'rgba(225,225,240,0.9)';
+    ctx.strokeStyle = 'rgba(235,235,245,0.95)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(w.from.x, w.from.y);
+    let lastX = w.from.x, lastY = w.from.y;
+    for (let s = 1; s <= visSegs; s++) {
+      const tt = s / w.segCount;
+      let x = lerp(w.from.x, w.to.x, tt);
+      let y = lerp(w.from.y, w.to.y, tt);
+      if (s < w.segCount && w.jitter[s-1]) { x += w.jitter[s-1].ox; y += w.jitter[s-1].oy; }
+      ctx.lineTo(x, y);
+      lastX = x; lastY = y;
+    }
+    ctx.stroke();
+    if (random() < 0.4 * DENSITY) spawnSparkle(lastX, lastY);
+  }
+  ctx.restore();
+}
+
+function spawnWebSplat(x, y) {
+  if (webSplats.length >= MAX_WEBSPLATS) webSplats.shift();
+  webSplats.push({ x, y, life: 1, rot: random(TWO_PI) });
+  const n = Math.max(2, Math.floor(8 * DENSITY));
+  for (let i = 0; i < n; i++) spawnSparkle(x + random(-14,14), y + random(-14,14));
+}
+
+function updateWebSplats(ctx) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = webSplats.length - 1; i >= 0; i--) {
+    const s = webSplats[i];
+    s.life -= 0.012;
+    if (s.life <= 0) { webSplats.splice(i, 1); continue; }
+    drawWebSplatShape(ctx, s.x, s.y, s.rot, s.life);
+  }
+  ctx.restore();
+}
+
+function drawWebSplatShape(ctx, cx, cy, rot, life) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(rot);
+  const alpha = constrain(life, 0, 1);
+  const maxR = 60;
+  ctx.shadowBlur = 8;
+  ctx.shadowColor = `rgba(220,220,235,${alpha * 0.8})`;
+  ctx.strokeStyle = `rgba(230,230,240,${alpha * 0.85})`;
+  ctx.lineWidth = 1;
+
+  const spokes = 8;
+  for (let i = 0; i < spokes; i++) {
+    const a = (TWO_PI / spokes) * i;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a) * maxR, Math.sin(a) * maxR);
+    ctx.stroke();
+  }
+
+  const rings = 4;
+  for (let r = 1; r <= rings; r++) {
+    const rr = (maxR / rings) * r;
+    ctx.beginPath();
+    for (let i = 0; i <= spokes; i++) {
+      const a = (TWO_PI / spokes) * i;
+      const px = Math.cos(a) * rr, py = Math.sin(a) * rr;
+      if (i === 0) { ctx.moveTo(px, py); continue; }
+      const midA = a - (TWO_PI / spokes) / 2;
+      const sag = rr * 0.12;
+      const cxp = Math.cos(midA) * (rr - sag), cyp = Math.sin(midA) * (rr - sag);
+      ctx.quadraticCurveTo(cxp, cyp, px, py);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function createPortal(x, y) {
+  const stars = [];
+  for (let i = 0; i < 110; i++) {
+    stars.push({
+      ang: random(TWO_PI),
+      fr: random(0.05, 0.95),          // fraction of portal radius
+      speed: random(0.15, 0.7) * (random() < 0.5 ? 1 : -1),
+      size: random(0.8, 2.6),
+      phase: random(TWO_PI),
+      col: random() < 0.15 ? 'gold' : 'star'
+    });
+  }
+  portal = {
+    x, y, radius: 0,
+    targetRadius: Math.min(W, H) * 0.24,
+    active: true, closing: false,
+    stars, rotation: 0
+  };
+}
+
+function updatePortal(ctx) {
+  if (!portal) return;
+  if (portal.closing) {
+    portal.radius = lerp(portal.radius, 0, 0.09);
+    if (portal.radius < 2) { portal = null; return; }
+  } else {
+    portal.radius = lerp(portal.radius, portal.targetRadius, 0.07);
+  }
+  portal.rotation += 0.012;
+  drawPortalVisual(ctx, portal);
+}
+
+function drawPortalVisual(ctx, p) {
+  const r = p.radius;
+  if (r < 1) return;
+
+  // --- camera feed window, clipped to the portal disc, in absolute coords ---
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r, 0, TWO_PI);
+  ctx.clip();
+
+  if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+    ctx.save();
+    // mirror the feed to match the mirrored skeleton overlay
+    ctx.translate(W, 0);
+    ctx.scale(-1, 1);
+    // cover-fit the video into the full canvas footprint so the visible
+    // slice lines up with where your face/hands actually are on screen
+    const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
+    const canvasAspect = W / H, vAspect = vw / vh;
+    let dw, dh, dx, dy;
+    if (vAspect > canvasAspect) {
+      dh = H; dw = H * vAspect; dx = (W - dw) / 2; dy = 0;
+    } else {
+      dw = W; dh = W / vAspect; dx = 0; dy = (H - dh) / 2;
+    }
+    ctx.drawImage(videoEl, dx, dy, dw, dh);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = 'rgba(5,5,15,1)';
+    ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+  }
+
+  // mystic tint + vignette so it still reads as a portal, not a plain camera window
+  const tint = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+  tint.addColorStop(0,   'rgba(40,15,60,0.15)');
+  tint.addColorStop(0.6, 'rgba(50,15,70,0.28)');
+  tint.addColorStop(1,   'rgba(255,140,40,0.35)');
+  ctx.fillStyle = tint;
+  ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+  ctx.restore();
+
+  // --- galaxy overlay: spiral arms + stars drawn on top of the camera feed ---
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, TWO_PI);
+  ctx.clip();
+
+  // spiral galaxy arms
+  const armCount = 3;
+  for (let a = 0; a < armCount; a++) {
+    ctx.save();
+    ctx.rotate(p.rotation * (a % 2 === 0 ? 1 : -1) + (TWO_PI / armCount) * a);
+    const steps = 26;
+    for (let s = 0; s < steps; s++) {
+      const t = s / steps;
+      const ang = t * Math.PI * 3.2;
+      const rad = t * r * 0.95;
+      const x = Math.cos(ang) * rad;
+      const y = Math.sin(ang) * rad;
+      const alpha = (1 - t) * 0.5;
+      ctx.shadowBlur = 6;
+      ctx.shadowColor = 'rgba(180,140,255,0.8)';
+      ctx.fillStyle = `rgba(200,170,255,${alpha})`;
+      ctx.beginPath();
+      ctx.arc(x, y, 1.6 * (1 - t) + 0.4, 0, TWO_PI);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // moving twinkling stars
+  const t = millis() * 0.001;
+  for (const st of p.stars) {
+    const ang = st.ang + t * st.speed;
+    const rad = st.fr * r;
+    const x = Math.cos(ang) * rad;
+    const y = Math.sin(ang) * rad;
+    const twinkle = 0.4 + 0.6 * ((Math.sin(t * 3 + st.phase) + 1) / 2);
+    ctx.shadowBlur = 8;
+    if (st.col === 'gold') {
+      ctx.shadowColor = 'rgba(255,190,110,0.9)';
+      ctx.fillStyle = `rgba(255,210,150,${twinkle})`;
+    } else {
+      ctx.shadowColor = 'rgba(220,220,255,0.9)';
+      ctx.fillStyle = `rgba(235,235,255,${twinkle})`;
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, st.size * twinkle, 0, TWO_PI);
+    ctx.fill();
+  }
+  ctx.restore(); // end clip
+
+  // rotating sparkle ring at the portal edge (double ring, counter-rotating)
+  for (let ring = 0; ring < 2; ring++) {
+    const count = 26;
+    const dir = ring === 0 ? 1 : -1;
+    const ringR = r * (ring === 0 ? 1 : 0.92);
+    for (let k = 0; k < count; k++) {
+      const ang = p.rotation * dir * 1.6 + (TWO_PI / count) * k;
+      const x = Math.cos(ang) * ringR;
+      const y = Math.sin(ang) * ringR;
+      const twinkle = 0.5 + 0.5 * Math.sin(t * 4 + k);
+      ctx.shadowBlur = 14;
+      ctx.shadowColor = spectrumColor(0.55, 1);
+      ctx.fillStyle = spectrumColor(0.4, 0.85 * twinkle);
+      ctx.beginPath();
+      ctx.arc(x, y, 2 + twinkle * 1.5, 0, TWO_PI);
+      ctx.fill();
+    }
+  }
+
+  // outer glowing rim
+  ctx.lineCap = 'round';
+  ctx.shadowBlur = 30;
+  ctx.shadowColor = spectrumColor(0.5, 1);
+  ctx.strokeStyle = spectrumColor(0.45, 0.9);
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, TWO_PI);
+  ctx.stroke();
+  ctx.strokeStyle = spectrumColor(0.2, 0.6);
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 1.03, 0, TWO_PI);
+  ctx.stroke();
+
+  ctx.restore();
+
+  // occasional sparkle drifting off the rim into the main particle system
+  if (random() < 0.5 * DENSITY) {
+    const ang = random(TWO_PI);
+    spawnSparkle(p.x + Math.cos(ang) * r, p.y + Math.sin(ang) * r);
+  }
+}
+
+function drawBindingMandala(ctx, cx, cy) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  const pulse = (Math.sin(bindPulse * 3) + 1) / 2;
+  ctx.shadowBlur = 30;
+  ctx.shadowColor = spectrumColor(0.9, 1);
+
+  const layers = 3;
+  for (let L = 0; L < layers; L++) {
+    ctx.save();
+    ctx.rotate(bindPulse * (L % 2 === 0 ? 1 : -1) + L);
+    const r = (50 + pulse * 18) * (0.6 + L * 0.4);
+    ctx.strokeStyle = spectrumColor(0.9 - L*0.15, 0.75 - L*0.15);
+    ctx.lineWidth = 2 - L * 0.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, TWO_PI);
+    ctx.stroke();
+    const spikes = 10 + L * 4;
+    for (let s = 0; s < spikes; s++) {
+      const a = (TWO_PI / spikes) * s;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      ctx.lineTo(Math.cos(a) * (r + 14), Math.sin(a) * (r + 14));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+// ---------- Particle & shockwave systems ----------
+
+function spawnEmber(x, y, heat) {
+  if (particles.length >= MAX_PARTICLES) particles.splice(0, 60);
+  particles.push({ x, y, vx: random(-0.4,0.4), vy: random(-1.1,-0.2), life: 255, size: random(1,2.8), heat });
+}
+
+function spawnSparkle(x, y) {
+  if (sparkles.length >= MAX_SPARKLES) sparkles.splice(0, 40);
+  sparkles.push({ x: x+random(-4,4), y: y+random(-4,4), life: 255, size: random(1,3.2) });
+}
+
+function spawnExplosion(x, y) {
+  if (particles.length >= MAX_PARTICLES) particles.splice(0, 40);
+  for (let i = 0; i < 8; i++) {
+    const a = random(TWO_PI);
+    const speed = random(1, 6);
+    particles.push({ x, y, vx: Math.cos(a)*speed, vy: Math.sin(a)*speed, life: 255, size: random(2,4.5), heat: random(0.6,1) });
+  }
+}
+
+let noiseT = 0;
+function drawFlowFieldWisps(ctx) {
+  noiseT += 0.004;
+  const density = Math.max(1, Math.round((2 + globalEnergy * 4) * DENSITY));
+  for (let i = 0; i < density; i++) {
+    const x = random(W), y = random(H);
+    const n = noise(x * 0.002, y * 0.002, noiseT);
+    if (n > 0.6) {
+      spawnEmber(x, y, n);
+    }
+  }
+}
+
+function drawAmbientEmbers(ctx) {
+  const rate = (0.3 + globalEnergy * 0.6) * DENSITY;
+  if (random() < rate) {
+    particles.push({
+      x: random(W), y: H + 10,
+      vx: random(-0.25,0.25), vy: random(-0.8,-0.2),
+      life: 200, size: random(1,2.4), heat: random(0.15,0.5), ambient: true
+    });
+  }
+}
+
+function updateAndDrawParticles(ctx) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy;
+    p.vy -= 0.012;
+    p.life -= p.ambient ? 2 : 4.5;
+    if (p.life <= 0) { particles.splice(i,1); continue; }
+    const alpha = p.life / 255;
+    ctx.shadowBlur = 14;
+    ctx.shadowColor = spectrumColor(p.heat, alpha);
+    ctx.fillStyle = spectrumColor(p.heat, alpha);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, TWO_PI);
+    ctx.fill();
+  }
+  for (let i = sparkles.length - 1; i >= 0; i--) {
+    const s = sparkles[i];
+    s.life -= 7;
+    if (s.life <= 0) { sparkles.splice(i,1); continue; }
+    const alpha = s.life / 255;
+    ctx.shadowBlur = 12;
+    ctx.shadowColor = `rgba(255,245,220,${alpha})`;
+    ctx.fillStyle = `rgba(255,250,235,${alpha})`;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.size, 0, TWO_PI);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function updateShockwaves(ctx) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = shockwaves.length - 1; i >= 0; i--) {
+    const s = shockwaves[i];
+    if (s.delay && s.delay > 0) { s.delay--; continue; }
+    s.r += (s.maxR - s.r) * 0.12 + 3;
+    s.alpha *= 0.93;
+    if (s.alpha < 0.02 || s.r >= s.maxR * 0.99) { shockwaves.splice(i,1); continue; }
+    ctx.shadowBlur = 26;
+    ctx.shadowColor = spectrumColor(s.heat, s.alpha);
+    ctx.strokeStyle = spectrumColor(s.heat, s.alpha);
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, TWO_PI);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawScanlines(ctx) {
+  ctx.save();
+  ctx.globalAlpha = 0.07 + globalEnergy * 0.03;
+  ctx.strokeStyle = '#ffdca0';
+  ctx.lineWidth = 1;
+  for (let y = 0; y < H; y += 3) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(W, y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawChromaticFlash(ctx) {
+  if (flashAlpha > 0.001) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = `rgba(255,120,60,${flashAlpha * 0.5 * flashColorMix})`;
+    ctx.fillRect(-6, 0, W, H);
+    ctx.fillStyle = `rgba(120,180,255,${flashAlpha * 0.35 * flashColorMix})`;
+    ctx.fillRect(6, 0, W, H);
+    ctx.fillStyle = `rgba(255,240,210,${flashAlpha})`;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+    flashAlpha *= 0.86;
+    flashColorMix *= 0.9;
+  }
+}
+
+// ---------- Boot ----------
+
+document.getElementById('startBtn').addEventListener('click', async () => {
+  const overlay = document.getElementById('startOverlay');
+  setStatus('OPENING THE PORTAL...');
+  overlay.style.transition = 'opacity 0.6s ease';
+  overlay.style.opacity = '0';
+  setTimeout(() => overlay.remove(), 650);
+  try {
+    await initHandTracking();
+  } catch (err) {
+    setStatus('CAMERA ACCESS DENIED — REFRESH TO TRY AGAIN');
+    console.error(err);
+  }
+});
+</script>
+</body>
+</html>
